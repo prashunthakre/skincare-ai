@@ -4,6 +4,8 @@ import threading
 import numpy as np
 from PIL import Image
 
+_MODEL_VERSION = 3
+
 # Optimize TensorFlow runtime startup, suppress slow checks and verbose logs
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'

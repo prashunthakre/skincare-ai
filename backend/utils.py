@@ -2,6 +2,8 @@ import numpy as np
 import cv2
 from PIL import Image, ImageOps
 
+_UTILS_VERSION = 3
+
 
 def get_last_conv_layer(model):
     """Finds the best spatial convolutional activation layer dynamically (Keras 2 & Keras 3 compatible)."""

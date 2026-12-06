@@ -13,16 +13,29 @@ current_dir = os.path.dirname(__file__)
 sys.path.append(os.path.abspath(os.path.join(current_dir, '..')))
 sys.path.append(os.path.abspath(os.path.join(current_dir, '../..')))
 
-# Import the custom modules
+# Import the custom modules (with hot-reload guard for Streamlit Cloud live git updates)
+import importlib
 from components import render_header, render_footer, require_login
-from backend.model import SkinDiseaseModel, get_model_instance, preload_model_async
+import backend.model as _backend_model
+import backend.utils as _backend_utils
+
+if getattr(_backend_model, "_MODEL_VERSION", 0) < 3:
+    _backend_model = importlib.reload(_backend_model)
+if getattr(_backend_utils, "_UTILS_VERSION", 0) < 3:
+    _backend_utils = importlib.reload(_backend_utils)
+
+SkinDiseaseModel = _backend_model.SkinDiseaseModel
+get_model_instance = _backend_model.get_model_instance
+preload_model_async = _backend_model.preload_model_async
 
 # Preload TensorFlow & deep learning model in the background immediately
 preload_model_async()
 
 from backend.advisory import SkinAdvisoryEngine
 from backend.doctor import DoctorRecommendationEngine, fetch_user_live_location
-from backend.utils import make_gradcam_heatmap, overlay_gradcam, prepare_full_gradcam_input
+make_gradcam_heatmap = _backend_utils.make_gradcam_heatmap
+overlay_gradcam = _backend_utils.overlay_gradcam
+prepare_full_gradcam_input = getattr(_backend_utils, "prepare_full_gradcam_input", None)
 from backend.report import create_pdf_report
 from backend.chatbot import MedicalChatbot
 from backend.vision_ai import MultimodalVisionEngine
@@ -392,8 +405,10 @@ engine_mode = st.session_state.get('engine_mode', all_engine_modes[0])
 
 # Initialize engines with show_spinner=False so no raw Streamlit runner text is shown
 @st.cache_resource(show_spinner=False)
-def load_engines():
+def load_engines(_cache_version="v3"):
     inference_engine = get_model_instance()
+    if not getattr(inference_engine, "is_loaded", False):
+        inference_engine._load_dependencies()
     advisory_engine = SkinAdvisoryEngine()
     doctor_engine = DoctorRecommendationEngine()
     return inference_engine, advisory_engine, doctor_engine
@@ -708,7 +723,7 @@ if uploaded_file is not None:
                 heatmap = None
                 if inference_eng.is_loaded and inference_eng.model is not None:
                     try:
-                        gradcam_input = prepare_full_gradcam_input(image)
+                        gradcam_input = prepare_full_gradcam_input(image) if callable(prepare_full_gradcam_input) else preprocessed_array
                         heatmap = make_gradcam_heatmap(gradcam_input, inference_eng.model)
                     except Exception:
                         heatmap = None
