@@ -50,6 +50,21 @@ class SkinDiseaseModel:
         self.is_loaded = False
         self._load_dependencies()
 
+    def _build_architecture(self, num_classes: int):
+        """Rebuilds the exact MobileNetV2 + custom head architecture in native Keras (Keras 2 & Keras 3 safe)."""
+        import tensorflow as tf
+        base_model = tf.keras.applications.MobileNetV2(
+            weights=None, include_top=False, input_shape=(224, 224, 3)
+        )
+        gap = tf.keras.layers.GlobalAveragePooling2D(name="global_avg_pool")(base_model.output)
+        x = tf.keras.layers.BatchNormalization(name="head_bn")(gap)
+        x = tf.keras.layers.Dropout(0.25, name="head_drop1")(x)
+        x = tf.keras.layers.Dense(512, activation="relu", name="head_dense1")(x)
+        x = tf.keras.layers.BatchNormalization(name="head_bn2")(x)
+        x = tf.keras.layers.Dropout(0.20, name="head_drop2")(x)
+        preds = tf.keras.layers.Dense(num_classes, activation="softmax", name="predictions")(x)
+        return tf.keras.models.Model(inputs=base_model.input, outputs=preds)
+
     def _load_dependencies(self):
         try:
             if os.path.exists(self.model_path) and os.path.exists(self.class_indices_path):
@@ -58,12 +73,10 @@ class SkinDiseaseModel:
                     tf.get_logger().setLevel('ERROR')
                 except Exception:
                     pass
-                self.model = tf.keras.models.load_model(self.model_path, compile=False)
+
                 with open(self.class_indices_path, 'r', encoding='utf-8') as f:
                     class_indices = json.load(f)
                     raw_names = {v: k for k, v in class_indices.items()}
-                    
-                    # Clean up the folder names to proper medical names
                     name_mapping = {
                         "1. Eczema 1677": "Eczema",
                         "2. Melanoma 15.75k": "Melanoma",
@@ -77,7 +90,49 @@ class SkinDiseaseModel:
                         "10. Warts Molluscum and other Viral Infections - 2103": "Viral Infections (Warts)"
                     }
                     self.class_names = {idx: name_mapping.get(name, name) for idx, name in raw_names.items()}
-                self.is_loaded = True
+
+                num_classes = len(self.class_names)
+                loaded_model = None
+
+                # Strategy 1: Direct Keras load_model (fast path on Keras 2 / matching TF)
+                try:
+                    loaded_model = tf.keras.models.load_model(self.model_path, compile=False)
+                except Exception:
+                    loaded_model = None
+
+                # Strategy 2: Keras 3 compatibility shims for legacy H5 ('groups' in DepthwiseConv2D, 'batch_input_shape')
+                if loaded_model is None:
+                    try:
+                        class CompatDepthwiseConv2D(tf.keras.layers.DepthwiseConv2D):
+                            def __init__(self, *args, **kwargs):
+                                kwargs.pop('groups', None)
+                                super().__init__(*args, **kwargs)
+
+                        class CompatInputLayer(tf.keras.layers.InputLayer):
+                            def __init__(self, *args, **kwargs):
+                                if 'batch_input_shape' in kwargs and 'batch_shape' not in kwargs:
+                                    kwargs['batch_shape'] = kwargs.pop('batch_input_shape')
+                                super().__init__(*args, **kwargs)
+
+                        loaded_model = tf.keras.models.load_model(
+                            self.model_path,
+                            custom_objects={
+                                'DepthwiseConv2D': CompatDepthwiseConv2D,
+                                'InputLayer': CompatInputLayer,
+                            },
+                            compile=False,
+                        )
+                    except Exception:
+                        loaded_model = None
+
+                # Strategy 3: Native architecture rebuild + HDF5 weight loading (works across ALL Keras 2 & Keras 3 versions)
+                if loaded_model is None and num_classes > 0:
+                    rebuilt = self._build_architecture(num_classes)
+                    rebuilt.load_weights(self.model_path)
+                    loaded_model = rebuilt
+
+                self.model = loaded_model
+                self.is_loaded = self.model is not None
             else:
                 self.is_loaded = False
         except Exception as e:

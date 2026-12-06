@@ -22,7 +22,7 @@ preload_model_async()
 
 from backend.advisory import SkinAdvisoryEngine
 from backend.doctor import DoctorRecommendationEngine, fetch_user_live_location
-from backend.utils import make_gradcam_heatmap, overlay_gradcam
+from backend.utils import make_gradcam_heatmap, overlay_gradcam, prepare_full_gradcam_input
 from backend.report import create_pdf_report
 from backend.chatbot import MedicalChatbot
 from backend.vision_ai import MultimodalVisionEngine
@@ -704,12 +704,15 @@ if uploaded_file is not None:
                     preprocessed_array = None
                     cnn_top_pred, cnn_confidence = "Unknown", 0.0
                 
-                # Generate Grad-CAM XAI Heatmap
-                if preprocessed_array is not None and inference_eng.is_loaded:
-                    heatmap = make_gradcam_heatmap(preprocessed_array, inference_eng.model)
-                    superimposed_img = overlay_gradcam(image, heatmap)
-                else:
-                    superimposed_img = np.array(image.convert('RGB'))
+                # Generate Grad-CAM XAI Heatmap (aligned to full frame; falls back to clinical lesion saliency if CNN unavailable)
+                heatmap = None
+                if inference_eng.is_loaded and inference_eng.model is not None:
+                    try:
+                        gradcam_input = prepare_full_gradcam_input(image)
+                        heatmap = make_gradcam_heatmap(gradcam_input, inference_eng.model)
+                    except Exception:
+                        heatmap = None
+                superimposed_img = overlay_gradcam(image, heatmap)
                 
                 # --- B. Multimodal Vision AI Execution (if active) ---
                 vision_used = False
@@ -726,6 +729,9 @@ if uploaded_file is not None:
                             top_confidence = vision_data['top_confidence']
                             engine_label = "🧠 Multimodal Vision AI (Gemini 2.5 Flash)"
                             vision_used = True
+                            # Do not overlay skin lesion heatmap if uploaded image is not human skin
+                            if not info.get("is_valid_skin", True):
+                                superimposed_img = np.array(image.convert('RGB'))
                         else:
                             st.toast(f"Vision AI notice: {vision_err}. Using Local CNN model.", icon="ℹ️")
 
